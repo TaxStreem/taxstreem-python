@@ -76,3 +76,17 @@ class EncryptionService:
 
         # Final layout: IV (12) || Ciphertext || Tag (16)
         return base64.b64encode(iv + ciphertext_with_tag).decode("utf-8")
+
+    def seal_login(self, login: Dict[str, Any]) -> str:
+        """
+        Seals a tax portal login for a filing request: an NRS login ``{"email": ..., "password": ...}`` or a LIRS
+        login ``{"payerId": ..., "password": ...}``.
+        """
+        return self.encrypt_tax_pro_max_credential(login)
+
+
+def seal_login(shared_secret: str, login: Dict[str, Any]) -> str:
+    """Seals a tax portal login with your shared secret (Settings, Security in the developer portal)."""
+    if not shared_secret:
+        raise ValueError("Sealing a login needs your shared secret.")
+    return EncryptionService(shared_secret).seal_login(login)

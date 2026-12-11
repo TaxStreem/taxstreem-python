@@ -1,43 +1,29 @@
 """
-TaxStreem Python SDK.
+TaxStreem for Python: every endpoint of the TaxStreem API.
 
-Usage::
+    import os
+    from taxstreem import TaxStreem
 
-    from taxstreem import TaxStreem, VatFilingPayload, VatFilingItem
+    taxstreem = TaxStreem(os.environ["TAXSTREEM_API_KEY"], os.environ["TAXSTREEM_SHARED_SECRET"])
+    company = taxstreem.flux.validate_rc("RC38931")
 
-    sdk = TaxStreem(
-        api_key="your-api-key",
-        shared_secret="your-shared-secret",
-    )
-
-    encrypted = sdk.encryption.encrypt_tax_pro_max_credential(
-        {"email": "user@example.com", "password": "s3cr3t"}
-    )
-
-    result = sdk.flux.file_vat_single(
-        VatFilingPayload(
-            encrypted_payload=encrypted,
-            month=1,
-            year=2024,
-            data=[
-                VatFilingItem(
-                    vat_status=1,
-                    amount=5000,
-                    item="Baby diapers",
-                    narration="Bought kisskid diaper",
-                    tax_id="2345544-0001",
-                    beneficiary="Retail Customer",
-                )
-            ],
-        )
-    )
-    print(result.reference_id)
+Products: flux, numen, prism, einvoicing, pit (hosted PIT), countev, atlas and connect. Method names follow the API
+reference in snake_case; arguments are the path values, then the body (or the query for a GET), then keyword options.
 """
-from __future__ import annotations
-
 from taxstreem.runtime import TaxStreemConfig, TaxStreemRuntime, TaxStreemError
-from taxstreem.services.encryption import EncryptionService
+from taxstreem.services.encryption import EncryptionService, seal_login
 from taxstreem.services.flux import FluxResource
+from taxstreem.webhooks import verify_webhook
+from taxstreem._generated import (
+    AtlasApi,
+    ConnectApi,
+    CountevApi,
+    EinvoicingApi,
+    NumenApi,
+    OPERATIONS,
+    PitApi,
+    PrismApi,
+)
 from taxstreem.interfaces.vat import (
     VatFilingItem,
     VatFilingPayload,
@@ -55,6 +41,9 @@ __all__ = [
     "TaxStreem",
     "TaxStreemConfig",
     "TaxStreemError",
+    "seal_login",
+    "verify_webhook",
+    "OPERATIONS",
     # VAT
     "VatFilingItem",
     "VatFilingPayload",
@@ -70,38 +59,64 @@ __all__ = [
 
 class TaxStreem:
     """
-    Main entry point for the TaxStreem Python SDK.
+    The TaxStreem API.
 
     Args:
-        api_key:        Your TaxStreem API key (sent as ``x-api-key`` header).
-        shared_secret:  Your TaxStreem shared secret — used for AES-256-GCM
-                        payload encryption and request signing.
-        debug:          When ``True``, HTTP requests/responses are logged at
-                        ``DEBUG`` level via the ``taxstreem`` logger.
-        base_url:       Override the API base URL.
-        max_retries:    Max retry attempts on transient (5xx / network) errors.
-                        Non-retryable 4xx errors always raise immediately.
+        api_key:        Your key: ``txsm_test_`` for test data (free), ``txsm_live_`` for real work.
+        shared_secret:  Your shared secret, used to seal tax portal logins (Settings, Security in the portal).
+        debug:          Logs each call's method, path and status at DEBUG level on the ``taxstreem`` logger.
+        base_url:       The API's address. Test and live keys both use https://api.taxstreem.com.
+        max_retries:    Retries for calls that are safe to repeat (reads, and calls with an idempotency key or a
+                        filing id), on network failures, 429 and 5xx.
+        timeout_s:      Gives up on one attempt after this many seconds.
     """
 
     flux: FluxResource
+    numen: NumenApi
+    prism: PrismApi
+    einvoicing: EinvoicingApi
+    pit: PitApi
+    countev: CountevApi
+    atlas: AtlasApi
+    connect: ConnectApi
     encryption: EncryptionService
 
     def __init__(
         self,
         api_key: str,
-        shared_secret: str,
+        shared_secret: str = "",
         *,
         debug: bool = False,
         base_url: str = "https://api.taxstreem.com/v1",
-        max_retries: int = 3,
+        max_retries: int = 2,
+        timeout_s: float = 60.0,
     ) -> None:
+        if not api_key:
+            raise ValueError("An API key is needed (txsm_test_... or txsm_live_...).")
         config = TaxStreemConfig(
             api_key=api_key,
             shared_secret=shared_secret,
             debug=debug,
             base_url=base_url,
             max_retries=max_retries,
+            timeout_s=timeout_s,
         )
-        runtime = TaxStreemRuntime(config)
-        self.flux = FluxResource(runtime)
+        self.runtime = TaxStreemRuntime(config)
+        self.flux = FluxResource(self.runtime)
+        self.numen = NumenApi(self.runtime)
+        self.prism = PrismApi(self.runtime)
+        self.einvoicing = EinvoicingApi(self.runtime)
+        self.pit = PitApi(self.runtime)
+        self.countev = CountevApi(self.runtime)
+        self.atlas = AtlasApi(self.runtime)
+        self.connect = ConnectApi(self.runtime)
         self.encryption = EncryptionService(shared_secret)
+
+    def seal_login(self, login: dict) -> str:
+        """Seals an NRS login ``{"email", "password"}`` or a LIRS login ``{"payerId", "password"}`` for a filing request."""
+        return self.encryption.seal_login(login)
+
+    @staticmethod
+    def verify_webhook(raw_body, signature, secret: str) -> bool:
+        """Checks a delivery's X-Webhook-Signature against the raw body and your webhook secret."""
+        return verify_webhook(raw_body, signature, secret)
