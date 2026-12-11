@@ -4,18 +4,22 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "taxstreem-python"
-version = "0.1.0"
+version = "1.0.0"
 authors = [
   { name="SA", email="ayo@taxstreem.com" },
 ]
-description = "TaxStreem API SDK for Python"
+description = "The TaxStreem API for Python: filing, tax computation, invoices, e-invoicing, inventory, books and Connect"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "requests",
-    "pydantic",
-    "cryptography",
+    "requests>=2.28",
+    "cryptography>=41",
 ]
+
+[project.urls]
+Homepage = "https://developer-portal.taxstreem.com/documentation/tools/sdks"
+Source = "https://github.com/TaxStreem/taxstreem-python"
 
 [tool.setuptools.packages.find]
 where = ["."]
+include = ["taxstreem*"]

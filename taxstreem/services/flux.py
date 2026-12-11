@@ -13,15 +13,19 @@ from taxstreem.interfaces.vat import (
 )
 from taxstreem.interfaces.wht import WhtFilingBatchPayload, WhtFilingPayload
 from taxstreem.runtime import TaxStreemRuntime
+from taxstreem._generated import FluxApi
 
 logger = logging.getLogger(__name__)
 
 
-class FluxResource:
-    """Exposes all Flux API endpoints for VAT and WHT filing."""
+class FluxResource(FluxApi):
+    """
+    Flux: every endpoint (``vat_single``, ``validate_rc``, ``cit_single``...), plus the version 0.1 methods below, which
+    take the dataclass payloads and are kept so existing code keeps working.
+    """
 
     def __init__(self, runtime: TaxStreemRuntime) -> None:
-        self._runtime = runtime
+        super().__init__(runtime)
 
     # ------------------------------------------------------------------
     # VAT
