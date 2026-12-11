@@ -1,2 +1,6 @@
 /dist
 /taxstreem_python.egg-info
+
+__pycache__/
+*.egg-info/
+build/

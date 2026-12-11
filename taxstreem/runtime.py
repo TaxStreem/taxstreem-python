@@ -8,8 +8,9 @@ import logging
 import math
 import random
 import time
+import uuid
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 import requests
 from requests import Response, RequestException
@@ -17,6 +18,8 @@ from requests import Response, RequestException
 logger = logging.getLogger(__name__)
 
 NON_RETRYABLE_STATUSES: frozenset[int] = frozenset({400, 401, 403, 404, 422})
+RETRY_STATUSES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
+SDK_VERSION = "1.0.0"
 
 
 @dataclass
@@ -30,6 +33,7 @@ class TaxStreemConfig:
     max_retries: int = 3
     base_delay_s: float = 1.0   # initial back-off window, seconds
     max_delay_s: float = 10.0   # upper cap on any single sleep, seconds
+    timeout_s: float = 60.0     # gives up on one attempt after this long
 
 
 class TaxStreemError(Exception):
@@ -38,9 +42,17 @@ class TaxStreemError(Exception):
     retry attempts are exhausted.
     """
 
-    def __init__(self, message: str, status_code: Optional[int] = None) -> None:
+    def __init__(self, message: str, status_code: Optional[int] = None, body: Any = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+        #: HTTP status, or 0 when no answer came back (``status_code`` is the same, kept for version 0.1 code).
+        self.status: int = status_code or 0
+        #: A machine-readable code when the API gives one, e.g. ``DAILY_CAP_EXCEEDED``.
+        self.code: Optional[str] = body.get("code") if isinstance(body, dict) and isinstance(body.get("code"), str) else None
+        #: Field-level problems: ``[{"field": ..., "message": ...}]``.
+        self.errors: list = body.get("errors", []) if isinstance(body, dict) and isinstance(body.get("errors"), list) else []
+        #: The whole answer, as sent.
+        self.body: Any = body
 
     def __repr__(self) -> str:
         return f"TaxStreemError(status_code={self.status_code!r}, message={str(self)!r})"
@@ -166,3 +178,59 @@ class TaxStreemRuntime:
         )
         if body is not None and attempt == 0:
             logger.debug("[TaxStreem] Body: %s", json.dumps(body, indent=2))
+    # ------------------------------------------------------------------
+    # Version 1.0: the call every generated product method makes
+    # ------------------------------------------------------------------
+
+    def call(
+        self,
+        method: str,
+        path: str,
+        *,
+        query: Optional[Mapping[str, Any]] = None,
+        body: Any = None,
+        idempotency: str = "none",
+        idempotency_key: Optional[str] = None,
+        retry_safe: bool = False,
+    ) -> Any:
+        """
+        Calls one endpoint. ``path`` is the API's own, e.g. ``/v1/flux/validate/rc/RC38931``.
+
+        Calls that cannot do the work twice (``retry_safe``: reads, and calls with an idempotency key or a filing id)
+        are retried on network failures, 429 and 5xx; a spent daily cap is not retried. Other calls are made once.
+        Where the endpoint takes an Idempotency-Key, yours is sent, or a new one made for this call and kept across
+        its retries.
+        """
+        origin = self._config.base_url.rstrip("/")
+        if origin.endswith("/v1"):
+            origin = origin[: -len("/v1")]
+        params = {k: ("true" if v is True else "false" if v is False else v) for k, v in (query or {}).items() if v is not None}
+        headers = {"Accept": "application/json", "User-Agent": f"taxstreem-python/{SDK_VERSION}"}
+        if idempotency != "none":
+            headers["Idempotency-Key"] = idempotency_key or str(uuid.uuid4())
+        data = json.dumps(body) if body is not None else None
+        attempts = self._config.max_retries + 1 if retry_safe else 1
+        last: Optional[TaxStreemError] = None
+
+        for attempt in range(attempts):
+            if attempt:
+                _full_jitter_sleep(attempt - 1, self._config.base_delay_s, self._config.max_delay_s)
+            try:
+                response = self._session.request(method, origin + path, params=params or None, data=data, headers=headers, timeout=self._config.timeout_s)
+            except RequestException as exc:
+                last = TaxStreemError(f"Could not reach TaxStreem: {exc}", status_code=0)
+                logger.debug("[TaxStreem] %s %s -> %s", method, path, last)
+                continue
+            if self.debug:
+                logger.debug("[TaxStreem] %s %s -> %d", method, path, response.status_code)
+            try:
+                parsed: Any = response.json() if response.content else None
+            except ValueError:
+                parsed = response.text
+            if 200 <= response.status_code < 300:
+                return parsed
+            message = parsed.get("message") if isinstance(parsed, dict) and parsed.get("message") else f"TaxStreem answered {response.status_code}"
+            last = TaxStreemError(message, status_code=response.status_code, body=parsed)
+            if response.status_code not in RETRY_STATUSES or last.code == "DAILY_CAP_EXCEEDED":
+                raise last
+        raise last or TaxStreemError("The call failed.", status_code=0)
